@@ -1,4 +1,3 @@
-Final Promela/SPIN model source files used for the thesis verification experiments.
 
 EAP_TLS/
   eap_tls13_spec_aligned.pml
