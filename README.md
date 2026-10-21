@@ -1,6 +1,6 @@
 # Promela/SPIN Models for MITM Protocol Verification
 
-This repository contains the Promela model sources prepared for the MSc thesis on temporal verification of authentication and key-establishment protocols.
+This repository contains the Promela model sources for temporal verification of authentication and key-establishment protocols.
 
 ## Contents
 
@@ -13,7 +13,7 @@ This repository contains the Promela model sources prepared for the MSc thesis o
 
 ## Requirements
 
-- SPIN (the thesis experiments used SPIN 6.5.2)
+- SPIN (SPIN 6.5.2)
 - A C compiler such as `gcc` for verifier generation
 
 ## Running a model
@@ -48,7 +48,3 @@ spin -t -p -g path/to/model.pml
 - Files containing `mutation` or `modification` in their names are deliberate negative-control experiments. They do **not** claim that the corresponding standards are vulnerable.
 - The Needham–Schroeder public-key model represents the historically known Lowe attack. The symmetric-key old-key-compromise model uses an explicitly changed attacker-knowledge assumption.
 - Preserve the distinction between specification-aligned models, known attack cases, and controlled modifications when presenting results.
-
-## Suggested citation
-
-If you use these files in a report or presentation, cite the associated thesis and the relevant protocol standards or original attack papers. Update this README with the final thesis bibliographic details before publishing the repository.
