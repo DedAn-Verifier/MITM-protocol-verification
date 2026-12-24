@@ -24,7 +24,8 @@ mtype = { M1, M2, M3 };
 #define SIG_B 71
 #define SIG_A 72
 
-chan net     = [12] of { byte, byte, mtype, byte, byte, byte, byte, byte };
+chan initiator_to_attacker = [12] of { byte, byte, mtype, byte, byte, byte, byte, byte };
+chan responder_to_attacker = [12] of { byte, byte, mtype, byte, byte, byte, byte, byte };
 chan deliver = [12] of { byte, byte, mtype, byte, byte, byte, byte, byte };
 
 byte gx_a=GX_A;
@@ -63,7 +64,8 @@ proctype Attacker() {
     bool sub_gx=false,sub_gy=false;
 
     do
-    :: net?s,d,t,v1,v2,v3,v4,v5 ->
+	:: len(initiator_to_attacker) > 0 -> /* initiator send: M1, M3 */
+		initiator_to_attacker?s,d,t,v1,v2,v3,v4,v5;
         if
         :: t==M1 ->
             if
@@ -73,7 +75,21 @@ proctype Attacker() {
                 deliver!s,d,t,GX_I,0,0,0,0
             :: skip
             fi
+        :: t==M3 ->
+            if
+            :: deliver!s,d,t,v1,v2,v3,v4,v5
+            :: attacker_knows_key_a && attacker_knows_key_b ->
+                proof_rewrapped_a=true;
+                deliver!s,d,t,v1,v2,v3,key_b,v5
+            :: skip
+            :: !have ->
+                have=true; rs=s; rd=d; rt=t; rv1=v1; rv2=v2; rv3=v3; rv4=v4; rv5=v5
+            fi
+        fi
 
+	:: len(responder_to_attacker) > 0 -> /* responder send: M2 */
+		responder_to_attacker?s,d,t,v1,v2,v3,v4,v5;
+        if
         :: t==M2 ->
             if
             :: deliver!s,d,t,v1,v2,v3,v4,v5
@@ -86,17 +102,6 @@ proctype Attacker() {
             :: attacker_knows_key_a && attacker_knows_key_b ->
                 proof_rewrapped_b=true;
                 deliver!s,d,t,v1,v2,v3,v4,key_a
-            :: skip
-            :: !have ->
-                have=true; rs=s; rd=d; rt=t; rv1=v1; rv2=v2; rv3=v3; rv4=v4; rv5=v5
-            fi
-
-        :: t==M3 ->
-            if
-            :: deliver!s,d,t,v1,v2,v3,v4,v5
-            :: attacker_knows_key_a && attacker_knows_key_b ->
-                proof_rewrapped_a=true;
-                deliver!s,d,t,v1,v2,v3,key_b,v5
             :: skip
             :: !have ->
                 have=true; rs=s; rd=d; rt=t; rv1=v1; rv2=v2; rv3=v3; rv4=v4; rv5=v5
@@ -127,7 +132,7 @@ proctype Responder() {
     /* B's encrypted signature: E_K(Sig_B(gy,gx)).
        Payload = gy, signed_gy, signed_gx, signer, encryption-key label. */
     b_sig_first=gy_b; b_sig_second=gx_b;
-    net!B,A,M2,gy_b,b_sig_first,b_sig_second,SIG_B,key_b;
+    responder_to_attacker!B,A,M2,gy_b,b_sig_first,b_sig_second,SIG_B,key_b;
 
     do
     :: deliver?s,d,t,v1,v2,v3,v4,v5 ->
@@ -154,7 +159,7 @@ proctype Responder() {
 proctype Initiator() {
     byte s,d,v1,v2,v3,v4,v5; mtype t;
 
-    net!A,B,M1,gx_a,0,0,0,0;
+    initiator_to_attacker!A,B,M1,gx_a,0,0,0,0;
 
     do
     :: deliver?s,d,t,v1,v2,v3,v4,v5 ->
@@ -179,7 +184,7 @@ proctype Initiator() {
             if
             :: A_verified && A_key_confirmed ->
                 a_sig_first=gx_a; a_sig_second=gy_a;
-                net!A,B,M3,a_sig_first,a_sig_second,SIG_A,key_a,0;
+                initiator_to_attacker!A,B,M3,a_sig_first,a_sig_second,SIG_A,key_a,0;
                 A_accept=true
             :: else -> A_accept=false
             fi;

@@ -25,7 +25,9 @@ mtype = { M1, M2, M3 };
 #define AUTH_B 71
 #define AUTH_A 72
 
-chan net     = [16] of { byte, byte, mtype, byte, byte, byte };
+chan initiator_to_attacker	= [16] of { byte, byte, mtype, byte, byte, byte };
+chan responder_to_attacker	= [16] of { byte, byte, mtype, byte, byte, byte };
+
 chan deliver = [16] of { byte, byte, mtype, byte, byte, byte };
 
 byte gx_a=GX_A;
@@ -52,12 +54,25 @@ proctype Attacker() {
     byte s,d,v1,v2,v3; mtype t;
 
     do
-    :: net?s,d,t,v1,v2,v3 ->
+    :: len(initiator_to_attacker) > 0 -> /* initiator send: M1, M3 */
+		initiator_to_attacker?s,d,t,v1,v2,v3 ->
         if
         :: t==M1 ->
             /* Substitute I's g^i toward B. */
             deliver!s,d,t,GX_I,0,0
-
+        :: t==M3 ->
+            /* Rewrap A's valid independent authentication token from key_a
+               to key_b. */
+            if
+            :: attacker_knows_key_a && attacker_knows_key_b ->
+                mitm_rewrapped_a=true;
+                deliver!A,B,M3,AUTH_A,key_b,0
+            :: else -> deliver!s,d,t,v1,v2,v3
+            fi
+        fi
+	:: len(responder_to_attacker) > 0 -> /* responder send: M2 */
+		responder_to_attacker?s,d,t,v1,v2,v3 ->
+        if
         :: t==M2 ->
             /* B sends gy, AUTH_B encrypted under key_b.
                The intruder knows key_b because B used GX_I.  It also knows
@@ -70,17 +85,7 @@ proctype Attacker() {
                 deliver!B,A,M2,GY_I,AUTH_B,KDF(GX_A,GY_I)
             :: else -> deliver!s,d,t,v1,v2,v3
             fi
-
-        :: t==M3 ->
-            /* Rewrap A's valid independent authentication token from key_a
-               to key_b. */
-            if
-            :: attacker_knows_key_a && attacker_knows_key_b ->
-                mitm_rewrapped_a=true;
-                deliver!A,B,M3,AUTH_A,key_b,0
-            :: else -> deliver!s,d,t,v1,v2,v3
-            fi
-        fi
+        fi	
     od
 }
 
@@ -100,7 +105,7 @@ proctype Responder() {
     od;
 
     /* Signature AUTH_B is independent of gx,gy; only its encryption uses key_b. */
-    net!B,A,M2,gy_b,AUTH_B,key_b;
+    responder_to_attacker!B,A,M2,gy_b,AUTH_B,key_b;
 
     do
     :: deliver?s,d,t,v1,v2,v3 ->
@@ -125,7 +130,7 @@ proctype Responder() {
 proctype Initiator() {
     byte s,d,v1,v2,v3; mtype t;
 
-    net!A,B,M1,gx_a,0,0;
+    initiator_to_attacker!A,B,M1,gx_a,0,0;
 
     do
     :: deliver?s,d,t,v1,v2,v3 ->
@@ -140,7 +145,7 @@ proctype Initiator() {
                 A_verified=true;
                 A_key_confirmed=true;
                 A_accept=true;
-                net!A,B,M3,AUTH_A,key_a,0
+                initiator_to_attacker!A,B,M3,AUTH_A,key_a,0
             :: else ->
                 A_verified=false;
                 A_key_confirmed=false;
