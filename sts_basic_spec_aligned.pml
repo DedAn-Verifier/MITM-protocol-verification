@@ -14,8 +14,6 @@
 
 mtype = { M1, M2, M3 };
 
-#define A 1
-#define B 2
 #define I 9
 #define GX_A 10
 #define GX_I 30
@@ -24,9 +22,10 @@ mtype = { M1, M2, M3 };
 #define SIG_B 71
 #define SIG_A 72
 
-chan initiator_to_attacker = [12] of { byte, byte, mtype, byte, byte, byte, byte, byte };
-chan responder_to_attacker = [12] of { byte, byte, mtype, byte, byte, byte, byte, byte };
-chan deliver = [12] of { byte, byte, mtype, byte, byte, byte, byte, byte };
+chan initiator_to_attacker = [12] of { mtype, byte, byte, byte, byte, byte };
+chan responder_to_attacker = [12] of { mtype, byte, byte, byte, byte, byte };
+chan attacker_to_initiator = [12] of { mtype, byte, byte, byte, byte, byte };
+chan attacker_to_responder = [12] of { mtype, byte, byte, byte, byte, byte };
 
 byte gx_a=GX_A;
 byte gx_b=0;
@@ -58,69 +57,75 @@ bool proof_rewrapped_a=false;
 #define KDF(gx,gy) (((2*(gx)) + 3*(gy) + 11) % 251)
 
 proctype Attacker() {
-    byte s,d,v1,v2,v3,v4,v5; mtype t;
-    byte rs=0,rd=0,rv1=0,rv2=0,rv3=0,rv4=0,rv5=0; mtype rt;
+    byte v1,v2,v3,v4,v5; mtype t;
+    byte rv1=0,rv2=0,rv3=0,rv4=0,rv5=0; mtype rt;
     bool have=false,replayed=false;
     bool sub_gx=false,sub_gy=false;
+	bool send_by_initiator=false;
 
     do
 	:: len(initiator_to_attacker) > 0 -> /* initiator send: M1, M3 */
-		initiator_to_attacker?s,d,t,v1,v2,v3,v4,v5;
+		initiator_to_attacker ? t,v1,v2,v3,v4,v5;
         if
         :: t==M1 ->
             if
-            :: deliver!s,d,t,v1,v2,v3,v4,v5
+            :: attacker_to_responder ! t,v1,v2,v3,v4,v5
             :: !sub_gx ->
                 sub_gx=true; attack_sub_gx=true;
-                deliver!s,d,t,GX_I,0,0,0,0
+                attacker_to_responder ! t,GX_I,0,0,0,0
             :: skip
             fi
         :: t==M3 ->
             if
-            :: deliver!s,d,t,v1,v2,v3,v4,v5
+            :: attacker_to_responder ! t,v1,v2,v3,v4,v5
             :: attacker_knows_key_a && attacker_knows_key_b ->
                 proof_rewrapped_a=true;
-                deliver!s,d,t,v1,v2,v3,key_b,v5
+                attacker_to_responder ! t,v1,v2,v3,key_b,v5
             :: skip
             :: !have ->
-                have=true; rs=s; rd=d; rt=t; rv1=v1; rv2=v2; rv3=v3; rv4=v4; rv5=v5
+                have=true; send_by_initiator=true; rt=t; rv1=v1; rv2=v2; rv3=v3; rv4=v4; rv5=v5
             fi
         fi
 
 	:: len(responder_to_attacker) > 0 -> /* responder send: M2 */
-		responder_to_attacker?s,d,t,v1,v2,v3,v4,v5;
+		responder_to_attacker ? t,v1,v2,v3,v4,v5;
         if
         :: t==M2 ->
             if
-            :: deliver!s,d,t,v1,v2,v3,v4,v5
+            :: attacker_to_initiator ! t,v1,v2,v3,v4,v5
             :: !sub_gy ->
                 sub_gy=true; attack_sub_gy=true;
-                deliver!s,d,t,GY_I,v2,v3,v4,v5
+                attacker_to_initiator ! t,GY_I,v2,v3,v4,v5
             /* If I knows both endpoint-side keys, it may decrypt and re-encrypt
                the same signed object under the other key.  The signed gx,gy
                values and signer token remain unchanged. */
             :: attacker_knows_key_a && attacker_knows_key_b ->
                 proof_rewrapped_b=true;
-                deliver!s,d,t,v1,v2,v3,v4,key_a
+                attacker_to_initiator ! t,v1,v2,v3,v4,key_a
             :: skip
             :: !have ->
-                have=true; rs=s; rd=d; rt=t; rv1=v1; rv2=v2; rv3=v3; rv4=v4; rv5=v5
+                have=true; send_by_initiator=false; rt=t; rv1=v1; rv2=v2; rv3=v3; rv4=v4; rv5=v5
             fi
         fi
 
     :: have && !replayed ->
         replayed=true; replay_attempted=true;
-        deliver!rs,rd,rt,rv1,rv2,rv3,rv4,rv5
+		if
+		::send_by_initiator
+			attacker_to_responder ! rt,rv1,rv2,rv3,rv4,rv5
+		else
+			attacker_to_initiator ! rt,rv1,rv2,rv3,rv4,rv5
+		fi
     od
 }
 
 proctype Responder() {
-    byte s,d,v1,v2,v3,v4,v5; mtype t;
+    byte v1,v2,v3,v4,v5; mtype t;
 
     do
-    :: deliver?s,d,t,v1,v2,v3,v4,v5 ->
+    :: attacker_to_responder ? t,v1,v2,v3,v4,v5 ->
         if
-        :: d==B && t==M1 ->
+        :: t==M1 ->
             gx_b=v1;
             key_b=KDF(gx_b,gy_b);
             if :: gx_b==GX_I -> attacker_knows_key_b=true :: else -> skip fi;
@@ -132,12 +137,12 @@ proctype Responder() {
     /* B's encrypted signature: E_K(Sig_B(gy,gx)).
        Payload = gy, signed_gy, signed_gx, signer, encryption-key label. */
     b_sig_first=gy_b; b_sig_second=gx_b;
-    responder_to_attacker!B,A,M2,gy_b,b_sig_first,b_sig_second,SIG_B,key_b;
+    responder_to_attacker ! M2,gy_b,b_sig_first,b_sig_second,SIG_B,key_b;
 
     do
-    :: deliver?s,d,t,v1,v2,v3,v4,v5 ->
+    :: attacker_to_responder ? t,v1,v2,v3,v4,v5 ->
         if
-        :: d==B && t==M3 ->
+        :: t==M3 ->
             if
             :: v3==SIG_A && v4==key_b &&
                v1==a_sig_first && v2==a_sig_second &&
@@ -157,14 +162,14 @@ proctype Responder() {
 }
 
 proctype Initiator() {
-    byte s,d,v1,v2,v3,v4,v5; mtype t;
+    byte v1,v2,v3,v4,v5; mtype t;
 
-    initiator_to_attacker!A,B,M1,gx_a,0,0,0,0;
+    initiator_to_attacker ! M1,gx_a,0,0,0,0;
 
     do
-    :: deliver?s,d,t,v1,v2,v3,v4,v5 ->
+    :: attacker_to_initiator ? t,v1,v2,v3,v4,v5 ->
         if
-        :: d==A && t==M2 ->
+        :: t==M2 ->
             gy_a=v1;
             key_a=KDF(gx_a,gy_a);
             if :: gy_a==GY_I -> attacker_knows_key_a=true :: else -> skip fi;
@@ -184,7 +189,7 @@ proctype Initiator() {
             if
             :: A_verified && A_key_confirmed ->
                 a_sig_first=gx_a; a_sig_second=gy_a;
-                initiator_to_attacker!A,B,M3,a_sig_first,a_sig_second,SIG_A,key_a,0;
+                initiator_to_attacker ! M3,a_sig_first,a_sig_second,SIG_A,key_a,0;
                 A_accept=true
             :: else -> A_accept=false
             fi;

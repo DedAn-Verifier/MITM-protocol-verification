@@ -15,8 +15,6 @@
 
 mtype = { M1, M2, M3 };
 
-#define A 1
-#define B 2
 #define I 9
 #define GX_A 10
 #define GX_I 30
@@ -25,10 +23,11 @@ mtype = { M1, M2, M3 };
 #define AUTH_B 71
 #define AUTH_A 72
 
-chan initiator_to_attacker	= [16] of { byte, byte, mtype, byte, byte, byte };
-chan responder_to_attacker	= [16] of { byte, byte, mtype, byte, byte, byte };
+chan initiator_to_attacker	= [16] of { mtype, byte, byte, byte };
+chan responder_to_attacker	= [16] of { mtype, byte, byte, byte };
 
-chan deliver = [16] of { byte, byte, mtype, byte, byte, byte };
+chan attacker_to_initiator = [16] of { mtype, byte, byte, byte };
+chan attacker_to_responder = [16] of { mtype, byte, byte, byte };
 
 byte gx_a=GX_A;
 byte gx_b=0;
@@ -51,27 +50,28 @@ bool mitm_rewrapped_a=false;
 #define KDF(gx,gy) (((2*(gx)) + 3*(gy) + 11) % 251)
 
 proctype Attacker() {
-    byte s,d,v1,v2,v3; mtype t;
+    byte v1,v2,v3; mtype t;
 
     do
     :: len(initiator_to_attacker) > 0 -> /* initiator send: M1, M3 */
-		initiator_to_attacker?s,d,t,v1,v2,v3 ->
+		initiator_to_attacker ? t,v1,v2,v3 ->
         if
         :: t==M1 ->
             /* Substitute I's g^i toward B. */
-            deliver!s,d,t,GX_I,0,0
+            attacker_to_responder ! t,GX_I,0,0
         :: t==M3 ->
             /* Rewrap A's valid independent authentication token from key_a
                to key_b. */
             if
             :: attacker_knows_key_a && attacker_knows_key_b ->
                 mitm_rewrapped_a=true;
-                deliver!A,B,M3,AUTH_A,key_b,0
-            :: else -> deliver!s,d,t,v1,v2,v3
+                attacker_to_responder ! M3,AUTH_A,key_b,0
+            :: else ->
+				attacker_to_responder ! t,v1,v2,v3
             fi
         fi
 	:: len(responder_to_attacker) > 0 -> /* responder send: M2 */
-		responder_to_attacker?s,d,t,v1,v2,v3 ->
+		responder_to_attacker ? t,v1,v2,v3 ->
         if
         :: t==M2 ->
             /* B sends gy, AUTH_B encrypted under key_b.
@@ -82,20 +82,21 @@ proctype Attacker() {
             :: attacker_knows_key_b ->
                 attacker_knows_key_a=true;
                 mitm_rewrapped_b=true;
-                deliver!B,A,M2,GY_I,AUTH_B,KDF(GX_A,GY_I)
-            :: else -> deliver!s,d,t,v1,v2,v3
+                attacker_to_initiator ! M2,GY_I,AUTH_B,KDF(GX_A,GY_I)
+            :: else ->
+				attacker_to_initiator ! t,v1,v2,v3
             fi
         fi	
     od
 }
 
 proctype Responder() {
-    byte s,d,v1,v2,v3; mtype t;
+    byte v1,v2,v3; mtype t;
 
     do
-    :: deliver?s,d,t,v1,v2,v3 ->
+    :: attacker_to_responder ? t,v1,v2,v3 ->
         if
-        :: d==B && t==M1 ->
+        :: t==M1 ->
             gx_b=v1;
             key_b=KDF(gx_b,gy_b);
             if :: gx_b==GX_I -> attacker_knows_key_b=true :: else -> skip fi;
@@ -105,12 +106,12 @@ proctype Responder() {
     od;
 
     /* Signature AUTH_B is independent of gx,gy; only its encryption uses key_b. */
-    responder_to_attacker!B,A,M2,gy_b,AUTH_B,key_b;
+    responder_to_attacker ! M2,gy_b,AUTH_B,key_b;
 
     do
-    :: deliver?s,d,t,v1,v2,v3 ->
+    :: attacker_to_responder ? t,v1,v2,v3 ->
         if
-        :: d==B && t==M3 ->
+        :: t==M3 ->
             if
             :: v1==AUTH_A && v2==key_b ->
                 B_verified=true;
@@ -128,14 +129,14 @@ proctype Responder() {
 }
 
 proctype Initiator() {
-    byte s,d,v1,v2,v3; mtype t;
+    byte v1,v2,v3; mtype t;
 
-    initiator_to_attacker!A,B,M1,gx_a,0,0;
+    initiator_to_attacker ! M1,gx_a,0,0;
 
     do
-    :: deliver?s,d,t,v1,v2,v3 ->
+    :: attacker_to_initiator ? t,v1,v2,v3 ->
         if
-        :: d==A && t==M2 ->
+        :: t==M2 ->
             gy_a=v1;
             key_a=KDF(gx_a,gy_a);
             if :: gy_a==GY_I -> attacker_knows_key_a=true :: else -> skip fi;
@@ -145,7 +146,7 @@ proctype Initiator() {
                 A_verified=true;
                 A_key_confirmed=true;
                 A_accept=true;
-                initiator_to_attacker!A,B,M3,AUTH_A,key_a,0
+                initiator_to_attacker ! M3,AUTH_A,key_a,0
             :: else ->
                 A_verified=false;
                 A_key_confirmed=false;
