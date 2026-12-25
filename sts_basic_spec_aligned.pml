@@ -63,11 +63,12 @@ proctype Attacker() {
         :: t==M1 ->	/* v1-gx_b */
 			gx_received = v1;
 			if
-			:: ! sub_gx ->
+			:: /* Forward M1 unchanged */
+				attacker_to_responder ! t,v1,0,0,0,0
+			:: /* Substitute gx */
 				sub_gx=true; attack_sub_gx=true;
-			:: skip
+				attacker_to_responder ! t,GX_I,0,0,0,0
 			fi
-			attacker_to_responder ! t, (sub_gx -> GX_I : v1),0,0,0,0
         :: t==M3 ->	/* v1:gx_a,v2:gy_a,v3:SIG_A,v4:key_a */
 			attacker_to_responder ! t,v1,v2,v3,KDF((sub_gx -> GX_I: gx_received),gy_received),v5
         fi
@@ -83,12 +84,13 @@ proctype Attacker() {
 			:: skip
 			fi
 			if
-			:: ! sub_gy ->
+			:: /* Forward M2 unchanged */
+				attacker_to_initiator ! t,v1,v2,v3,v4,KDF(gx_received,gy_received)
+			:: /* Substitute gy */
                 sub_gy=true; attack_sub_gy=true;
 				key_a_i = KDF( gx_received, GY_I);
-			:: skip
+				attacker_to_initiator ! t,GY_I,v2,v3,v4,KDF(gx_received,GY_I)
 			fi
-			attacker_to_initiator ! t,(sub_gy -> GY_I : v1),v2,v3,v4,KDF(gx_received, (sub_gy -> GY_I: gy_received))
         fi
     od
 }
