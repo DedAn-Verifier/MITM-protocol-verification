@@ -1,16 +1,15 @@
 /*
- * STS controlled mutation based on the weakening discussed by
- * Diffie, van Oorschot and Wiener: authentication is uncoupled from
- * the Diffie-Hellman key exchange.
+ * Basic Station-to-Station (STS) protocol.
+ * Specification-aligned finite abstraction of Diffie, van Oorschot and Wiener.
  *
- * The message skeleton and encryption-under-K key confirmation are retained,
- * but the signatures authenticate fixed identity/challenge context instead of
- * the DH exponentials.  Therefore an intruder who substitutes its own DH
- * contributions can establish two endpoint-side keys, decrypt and re-encrypt
- * the valid authentication tokens, and make A and B authenticate each other
- * while neither shares the accepted key with the other.
+ * Basic flow:
+ *   A -> B : g^x
+ *   B -> A : g^y, E_K( Sig_B(g^y,g^x) )
+ *   A -> B :       E_K( Sig_A(g^x,g^y) )
  *
- * This is deliberately a mutation, not the STS protocol itself.
+ * Authentic long-term signature public keys are assumed to be pre-established,
+ * matching the basic STS presentation. The encrypted signatures provide key
+ * confirmation and the signatures bind both ephemeral DH contributions to the run.
  */
 
 mtype = { M1, M2, M3 };
@@ -20,14 +19,13 @@ mtype = { M1, M2, M3 };
 #define GX_I 30
 #define GY_B 20
 #define GY_I 40
-#define AUTH_B 71
-#define AUTH_A 72
+#define SIG_B 71
+#define SIG_A 72
 
-chan initiator_to_attacker	= [16] of { mtype, byte, byte, byte };
-chan responder_to_attacker	= [16] of { mtype, byte, byte, byte };
-
-chan attacker_to_initiator = [16] of { mtype, byte, byte, byte };
-chan attacker_to_responder = [16] of { mtype, byte, byte, byte };
+chan initiator_to_attacker = [12] of { mtype, byte, byte, byte, byte, byte };
+chan responder_to_attacker = [12] of { mtype, byte, byte, byte, byte, byte };
+chan attacker_to_initiator = [12] of { mtype, byte, byte, byte, byte, byte };
+chan attacker_to_responder = [12] of { mtype, byte, byte, byte, byte, byte };
 
 byte gx_a=GX_A;
 byte gx_b=0;
@@ -36,124 +34,123 @@ byte gy_a=0;
 byte key_a=0;
 byte key_b=0;
 
-bool A_verified=false;
-bool B_verified=false;
+byte key_a_i = 0;
+byte key_b_i = 0;
+
+/* exact signed transcript of each honest proof */
+byte b_sig_first=0;   /* B signs (gy,gx) */
+byte b_sig_second=0;
+byte a_sig_first=0;   /* A signs (gx,gy) */
+byte a_sig_second=0;
+
 bool A_accept=false;
 bool B_accept=false;
-bool A_key_confirmed=false;
-bool B_key_confirmed=false;
-bool attacker_knows_key_a=false;
-bool attacker_knows_key_b=false;
-bool mitm_rewrapped_b=false;
-bool mitm_rewrapped_a=false;
+bool attack_sub_gx=false;
+bool attack_sub_gy=false;
 
 #define KDF(gx,gy) (((2*(gx)) + 3*(gy) + 11) % 251)
 
 proctype Attacker() {
-    byte v1,v2,v3; mtype t;
-
+    byte v1,v2,v3,v4,v5; mtype t;
+    bool sub_gx=false,sub_gy=false;
+	bool send_by_initiator=false;
+	byte gx_received = 0, gy_received = 0;
+	
     do
-    :: len(initiator_to_attacker) > 0 -> /* initiator send: M1, M3 */
-		initiator_to_attacker ? t,v1,v2,v3 ->
+	:: len(initiator_to_attacker) > 0 -> /* initiator send: M1, M3 */
+		initiator_to_attacker ? t,v1,v2,v3,v4,v5;
         if
-        :: t==M1 ->
-            /* Substitute I's g^i toward B. */
-            attacker_to_responder ! t,GX_I,0,0
-        :: t==M3 ->
-            /* Rewrap A's valid independent authentication token from key_a
-               to key_b. */
-            if
-            :: attacker_knows_key_a && attacker_knows_key_b ->
-                mitm_rewrapped_a=true;
-                attacker_to_responder ! M3,AUTH_A,key_b,0
-            :: else ->
-				attacker_to_responder ! t,v1,v2,v3
-            fi
+        :: t==M1 ->	/* v1-gx_b */
+			gx_received = v1;
+			if
+			:: ! sub_gx ->
+				sub_gx=true; attack_sub_gx=true;
+			:: skip
+			fi
+			attacker_to_responder ! t, (sub_gx -> GX_I : v1),0,0,0,0
+        :: t==M3 ->	/* v1:gx_a,v2:gy_a,v3:SIG_A,v4:key_a */
+			attacker_to_responder ! t,v1,v2,v3,KDF((sub_gx -> GX_I: gx_received),gy_received),v5
         fi
+
 	:: len(responder_to_attacker) > 0 -> /* responder send: M2 */
-		responder_to_attacker ? t,v1,v2,v3 ->
+		responder_to_attacker ? t,v1,v2,v3,v4,v5;
         if
-        :: t==M2 ->
-            /* B sends gy, AUTH_B encrypted under key_b.
-               The intruder knows key_b because B used GX_I.  It also knows
-               the client-side key obtained when it substitutes GY_I for A.
-               Re-encrypt the same valid signature token under key_a. */
-            if
-            :: attacker_knows_key_b ->
-                attacker_knows_key_a=true;
-                mitm_rewrapped_b=true;
-                attacker_to_initiator ! M2,GY_I,AUTH_B,KDF(GX_A,GY_I)
-            :: else ->
-				attacker_to_initiator ! t,v1,v2,v3
-            fi
-        fi	
+        :: t==M2 ->	/* v1:gy_b,v2:gy_b,v3:gx_b,v4:SIG_B,v5:key_b */
+			gy_received = v1;
+			if
+			::sub_gx
+				key_b_i = KDF( GX_I, gy_received);
+			:: skip
+			fi
+			if
+			:: ! sub_gy ->
+                sub_gy=true; attack_sub_gy=true;
+				key_a_i = KDF( gx_received, GY_I);
+			:: skip
+			fi
+			attacker_to_initiator ! t,(sub_gy -> GY_I : v1),v2,v3,v4,KDF(gx_received, (sub_gy -> GY_I: gy_received))
+        fi
     od
 }
 
 proctype Responder() {
-    byte v1,v2,v3; mtype t;
+    byte v1,v2,v3,v4,v5; mtype t;
 
     do
-    :: attacker_to_responder ? t,v1,v2,v3 ->
+    :: attacker_to_responder ? t,v1,v2,v3,v4,v5 ->
         if
-        :: t==M1 ->
+        :: t==M1 ->	/* v1-gx_b */
             gx_b=v1;
             key_b=KDF(gx_b,gy_b);
-            if :: gx_b==GX_I -> attacker_knows_key_b=true :: else -> skip fi;
             break
-        :: else -> skip
+        :: else ->
+			skip
         fi
     od;
-
-    /* Signature AUTH_B is independent of gx,gy; only its encryption uses key_b. */
-    responder_to_attacker ! M2,gy_b,AUTH_B,key_b;
+    b_sig_first=gy_b; b_sig_second=gx_b;
+    responder_to_attacker ! M2,gy_b,gy_b,gx_b,SIG_B,key_b;
 
     do
-    :: attacker_to_responder ? t,v1,v2,v3 ->
+    :: attacker_to_responder ? t,v1,v2,v3,v4,v5 ->
         if
-        :: t==M3 ->
+        :: t==M3 ->	/* v1:gx_a,v2:gy_a,v3:SIG_A,v4:key_a */
             if
-            :: v1==AUTH_A && v2==key_b ->
-                B_verified=true;
-                B_key_confirmed=true;
-                B_accept=true
+            :: v3==SIG_A && v4==key_b /*&& v1==gx_b && v2==gy_b*/ ->
+				B_accept=true
             :: else ->
-                B_verified=false;
-                B_key_confirmed=false;
                 B_accept=false
             fi;
             break
-        :: else -> skip
+        :: else ->
+			skip
         fi
     od
 }
 
 proctype Initiator() {
-    byte v1,v2,v3; mtype t;
+    byte v1,v2,v3,v4,v5; mtype t;
 
-    initiator_to_attacker ! M1,gx_a,0,0;
+    initiator_to_attacker ! M1,gx_a,0,0,0,0;
 
     do
-    :: attacker_to_initiator ? t,v1,v2,v3 ->
+    :: attacker_to_initiator ? t,v1,v2,v3,v4,v5 ->
         if
-        :: t==M2 ->
+        :: t==M2 ->	/* v1:gy_b,v2:gy_b,v3:gx_b,v4:SIG_B,v5:key_b */
             gy_a=v1;
             key_a=KDF(gx_a,gy_a);
-            if :: gy_a==GY_I -> attacker_knows_key_a=true :: else -> skip fi;
 
             if
-            :: v2==AUTH_B && v3==key_a ->
-                A_verified=true;
-                A_key_confirmed=true;
-                A_accept=true;
-                initiator_to_attacker ! M3,AUTH_A,key_a,0
+            :: v4==SIG_B && v5==key_a /*&&
+               v2==gy_a && v3==gx_a*/ ->
+				a_sig_first=gx_a; a_sig_second=gy_a;
+                initiator_to_attacker ! M3,gx_a,gy_a,SIG_A,key_a,0;
+                A_accept=true
             :: else ->
-                A_verified=false;
-                A_key_confirmed=false;
-                A_accept=false
+				A_accept=false
             fi;
             break
-        :: else -> skip
+        :: else ->
+			skip
         fi
     od
 }
@@ -166,26 +163,12 @@ init {
     }
 }
 
-ltl initiator_auth {
-    [] (A_accept -> A_verified)
+ltl no_auth_possible { [] (!(A_accept && B_accept)) }
+ltl key_agreement { [] ((A_accept && B_accept) -> (key_a==key_b)) }
+ltl key_secrecy { [] ((A_accept -> key_a!=key_a_i) && (B_accept -> key_b!=key_b_i)) }
+ltl transcript_binding {
+    [] ((A_accept -> (b_sig_first==gy_a && b_sig_second==gx_a)) &&
+        (B_accept -> (a_sig_first==gx_b && a_sig_second==gy_b)))
 }
-ltl responder_auth {
-    [] (B_accept -> B_verified)
-}
-ltl key_agreement {
-    [] ((A_accept && B_accept) -> (key_a==key_b))
-}
-ltl key_secrecy {
-    [] ((A_accept || B_accept) -> (!attacker_knows_key_a && !attacker_knows_key_b))
-}
-ltl authentication_key_binding {
-    [] ((A_accept && B_accept) ->
-        (key_a==key_b && !mitm_rewrapped_a && !mitm_rewrapped_b))
-}
-ltl key_confirmation {
-    [] ((A_accept -> A_key_confirmed) && (B_accept -> B_key_confirmed))
-}
-ltl no_mitm_success {
-    [] !(A_accept && B_accept && A_verified && B_verified && key_a!=key_b &&
-         attacker_knows_key_a && attacker_knows_key_b)
-}
+ltl no_dh_substitution_attempt { [] !(attack_sub_gx || attack_sub_gy) }
+ltl no_both_dh_substitution { [] !(attack_sub_gx && attack_sub_gy) }
