@@ -67,7 +67,7 @@ proctype Attacker() {
 	:: len(initiator_to_attacker) > 0 -> /* initiator send: M1, M3 */
 		initiator_to_attacker ? t,v1,v2,v3,v4,v5;
         if
-        :: t==M1 ->
+        :: t==M1 ->	/* v1-gx_b */
             if
             :: attacker_to_responder ! t,v1,v2,v3,v4,v5
             :: !sub_gx ->
@@ -75,7 +75,7 @@ proctype Attacker() {
                 attacker_to_responder ! t,GX_I,0,0,0,0
             :: skip
             fi
-        :: t==M3 ->
+        :: t==M3 ->	/* v1:gx_a,v2:gy_a,v3:SIG_A,v4:key_a */
             if
             :: attacker_to_responder ! t,v1,v2,v3,v4,v5
             :: attacker_knows_key_a && attacker_knows_key_b ->
@@ -90,7 +90,7 @@ proctype Attacker() {
 	:: len(responder_to_attacker) > 0 -> /* responder send: M2 */
 		responder_to_attacker ? t,v1,v2,v3,v4,v5;
         if
-        :: t==M2 ->
+        :: t==M2 ->	/* v1:gy_b,v2:gy_b,v3:gx_b,v4:SIG_B,v5:key_b */
             if
             :: attacker_to_initiator ! t,v1,v2,v3,v4,v5
             :: !sub_gy ->
@@ -125,7 +125,7 @@ proctype Responder() {
     do
     :: attacker_to_responder ? t,v1,v2,v3,v4,v5 ->
         if
-        :: t==M1 ->
+        :: t==M1 ->	/* v1-gx_b */
             gx_b=v1;
             key_b=KDF(gx_b,gy_b);
             if :: gx_b==GX_I -> attacker_knows_key_b=true :: else -> skip fi;
@@ -142,7 +142,7 @@ proctype Responder() {
     do
     :: attacker_to_responder ? t,v1,v2,v3,v4,v5 ->
         if
-        :: t==M3 ->
+        :: t==M3 ->	/* v1:gx_a,v2:gy_a,v3:SIG_A,v4:key_a */
             if
             :: v3==SIG_A && v4==key_b &&
                v1==a_sig_first && v2==a_sig_second &&
@@ -169,7 +169,7 @@ proctype Initiator() {
     do
     :: attacker_to_initiator ? t,v1,v2,v3,v4,v5 ->
         if
-        :: t==M2 ->
+        :: t==M2 ->	/* v1:gy_b,v2:gy_b,v3:gx_b,v4:SIG_B,v5:key_b */
             gy_a=v1;
             key_a=KDF(gx_a,gy_a);
             if :: gy_a==GY_I -> attacker_knows_key_a=true :: else -> skip fi;
